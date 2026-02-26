@@ -69,6 +69,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Load environment variables
         loadEnvironmentVariables()
+
+        // Request accessibility permission (required for CGEvent paste)
+        let trusted = AXIsProcessTrusted()
+        if !trusted {
+            print("⚠️ Accessibility permission not granted — requesting now")
+            let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeRetainedValue(): true]
+            AXIsProcessTrustedWithOptions(options)
+        } else {
+            print("✅ Accessibility permission granted")
+        }
         
         // Initialize streaming TTS components based on AppConfig
         print("🖥️ Local LLM: \(AppConfig.localLLMBaseURL) / model: \(AppConfig.localLLMModel)")
