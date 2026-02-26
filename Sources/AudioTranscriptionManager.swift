@@ -31,10 +31,21 @@ class AudioTranscriptionManager {
     
     // Transcription state
     private var isTranscribing = false
-    
+
+    // Post-processing
+    private var postProcessor: LocalLLMPostProcessor?
+
     init() {
         setupAudioEngine()
         requestMicrophonePermission()
+        if AppConfig.useLocalLLMPostprocess {
+            let client = LocalLLMClient(
+                baseURL: AppConfig.localLLMBaseURL,
+                model: AppConfig.localLLMModel
+            )
+            postProcessor = LocalLLMPostProcessor(client: client)
+            print("✅ LocalLLM post-processor enabled")
+        }
     }
     
     private func setupAudioEngine() {
@@ -399,8 +410,17 @@ class AudioTranscriptionManager {
             // Save to history
             TranscriptionHistory.shared.addEntry(transcription)
 
-            // Notify delegate
-            delegate?.transcriptionDidComplete(text: transcription)
+            // Notify delegate (with optional LLM post-processing)
+            if let processor = self.postProcessor {
+                processor.refine(text: transcription) { result in
+                    let finalText = (try? result.get()) ?? transcription
+                    DispatchQueue.main.async {
+                        self.delegate?.transcriptionDidComplete(text: finalText)
+                    }
+                }
+            } else {
+                delegate?.transcriptionDidComplete(text: transcription)
+            }
         } else {
             print("No transcription generated (possibly silence)")
             // Reset UI and avoid leaving the processing indicator running

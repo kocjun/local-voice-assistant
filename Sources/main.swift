@@ -57,6 +57,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     private var streamingPlayer: GeminiStreamingPlayer?
     private var audioCollector: GeminiAudioCollector?
     private var isCurrentlyPlaying = false
+    private var localLLMClient: LocalLLMClient = LocalLLMClient(
+        baseURL: AppConfig.localLLMBaseURL,
+        model: AppConfig.localLLMModel
+    )
     private var currentStreamingTask: Task<Void, Never>?
     private var screenRecorder = ScreenRecorder()
     private var currentVideoURL: URL?
@@ -65,9 +69,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Load environment variables
         loadEnvironmentVariables()
+
+        // Request accessibility permission (required for CGEvent paste)
+        let trusted = AXIsProcessTrusted()
+        if !trusted {
+            print("⚠️ Accessibility permission not granted — requesting now")
+            let options: NSDictionary = [kAXTrustedCheckOptionPrompt.takeRetainedValue(): true]
+            AXIsProcessTrustedWithOptions(options)
+        } else {
+            print("✅ Accessibility permission granted")
+        }
         
-        // Initialize streaming TTS components if API key is available
-        if let apiKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !apiKey.isEmpty {
+        // Initialize streaming TTS components based on AppConfig
+        print("🖥️ Local LLM: \(AppConfig.localLLMBaseURL) / model: \(AppConfig.localLLMModel)")
+        print("☁️ Gemini enabled: \(AppConfig.useGemini)")
+
+        if AppConfig.useGemini, let apiKey = AppConfig.geminiAPIKey {
             if #available(macOS 14.0, *) {
                 streamingPlayer = GeminiStreamingPlayer(playbackSpeed: 1.15)
                 audioCollector = GeminiAudioCollector(apiKey: apiKey)
@@ -75,8 +92,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
             } else {
                 print("⚠️ Streaming TTS requires macOS 14.0 or later")
             }
+        } else if !AppConfig.useGemini {
+            print("ℹ️ Gemini disabled (USE_GEMINI=false) — local-only mode")
         } else {
-            print("⚠️ GEMINI_API_KEY not found in environment variables")
+            print("⚠️ GEMINI_API_KEY not found — Gemini features unavailable")
         }
         
         // Create the status bar item
@@ -154,6 +173,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         KeyboardShortcuts.onKeyUp(for: .geminiAudioRecording) { [weak self] in
             guard let self = self else { return }
 
+            guard AppConfig.useGemini else {
+                let notification = NSUserNotification()
+                notification.title = "Gemini 비활성화됨"
+                notification.informativeText = "Cmd+Opt+Z로 오프라인 전사(WhisperKit/Parakeet)를 사용하세요"
+                NSUserNotificationCenter.default.deliver(notification)
+                print("ℹ️ Gemini disabled — use offline transcription (Cmd+Opt+Z)")
+                return
+            }
+
             // Prevent starting Gemini audio recording if screen recording is active
             if self.screenRecorder.recording {
                 let notification = NSUserNotification()
@@ -193,6 +221,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
         // Set up audio manager
         audioManager = AudioTranscriptionManager()
         audioManager.delegate = self
+
+        // 로컬 LLM 서버 연결 확인 (백그라운드)
+        localLLMClient.checkHealth { isAvailable in
+            DispatchQueue.main.async {
+                if isAvailable {
+                    print("✅ Local LLM server reachable: \(AppConfig.localLLMBaseURL)")
+                } else {
+                    print("⚠️ Local LLM server NOT reachable: \(AppConfig.localLLMBaseURL)")
+                }
+            }
+        }
 
         // Set up Gemini audio manager
         geminiAudioManager = GeminiAudioRecordingManager()
@@ -270,6 +309,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, AudioTranscriptionManagerDel
     }
     
     func handleReadSelectedTextToggle() {
+        guard AppConfig.useGemini else {
+            let notification = NSUserNotification()
+            notification.title = "TTS 비활성화됨"
+            notification.informativeText = "Gemini가 비활성화되어 TTS를 사용할 수 없습니다"
+            NSUserNotificationCenter.default.deliver(notification)
+            return
+        }
+
         // If currently playing, stop the audio
         if isCurrentlyPlaying {
             stopCurrentPlayback()
